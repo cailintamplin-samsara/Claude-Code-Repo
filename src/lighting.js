@@ -98,11 +98,57 @@ export class LightingSystem {
         if (!this.originalMaterials.has(child.uuid)) {
           this.originalMaterials.set(child.uuid, mat.clone());
         }
-        // Add emissive rim effect by boosting emissive with fresnel-like parameters
-        if (mat.emissive) {
-          mat.emissive.set(0x112244);
-          mat.emissiveIntensity = 0.4;
-        }
+
+        // Inject a real view-dependent Fresnel rim glow via onBeforeCompile
+        const rimColor = new THREE.Vector3(0.4, 0.7, 1.0); // cyan-ish rim
+        const rimPower = 2.5;
+        const rimIntensity = 1.2;
+
+        mat.onBeforeCompile = (shader) => {
+          shader.uniforms.u_rimColor = { value: rimColor };
+          shader.uniforms.u_rimPower = { value: rimPower };
+          shader.uniforms.u_rimIntensity = { value: rimIntensity };
+
+          // Declare uniforms and varying in the vertex shader
+          shader.vertexShader = shader.vertexShader.replace(
+            '#include <common>',
+            `#include <common>
+varying vec3 vWorldNormal;
+varying vec3 vViewDir;`
+          );
+
+          // Compute world normal and view direction in the vertex shader
+          shader.vertexShader = shader.vertexShader.replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+vWorldNormal = normalize((modelMatrix * vec4(objectNormal, 0.0)).xyz);
+vec4 worldPos = modelMatrix * vec4(transformed, 1.0);
+vViewDir = normalize(cameraPosition - worldPos.xyz);`
+          );
+
+          // Declare varyings and uniforms in the fragment shader
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <common>',
+            `#include <common>
+varying vec3 vWorldNormal;
+varying vec3 vViewDir;
+uniform vec3 u_rimColor;
+uniform float u_rimPower;
+uniform float u_rimIntensity;`
+          );
+
+          // Add the Fresnel rim glow to the final output
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <dithering_fragment>',
+            `float rimDot = 1.0 - max(dot(normalize(vViewDir), normalize(vWorldNormal)), 0.0);
+float rimFactor = pow(rimDot, u_rimPower) * u_rimIntensity;
+gl_FragColor.rgb += u_rimColor * rimFactor;
+#include <dithering_fragment>`
+          );
+        };
+
+        // Force material recompilation
+        mat.needsUpdate = true;
       }
     });
   }
